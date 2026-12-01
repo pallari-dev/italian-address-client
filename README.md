@@ -55,22 +55,27 @@ client.attachAutocomplete({
 });
 ```
 
-### Node.js (Server-side Validation/Normalization)
-You can use the client to validate or normalize addresses in your backend.
-
+### Node.js / ESM (Nuxt, Vue, React, Next.js)
 ```javascript
-const ItalianAddressClient = require('@pallari/italian-address-client');
-const client = new ItalianAddressClient();
+import { ItalianAddressClient } from '@pallari/italian-address-client';
+
+const client = new ItalianAddressClient({
+    // Optional: point to a local server proxy (e.g. '/api/_anncsu') or pass an apiKey
+    baseUrl: 'https://anncsu-api.dataws.it/v1'
+});
 
 async function validateAddress() {
-    // Smart Search: automatically splits "Via Roma" into DUG and name
-    const streets = await client.searchStreets('Via Roma', { 
-        istat_code: '015146',
-        smart: true 
+    // Smart Search: accent-insensitive, automatic DUG splitting, geo filters
+    const streets = await client.searchStreets('garibaldi giuseppe', {
+        province: 'MI',        // accepts initials ('MI'), code ('015') or name ('Milano')
+        any_word_order: true,  // matches "Corso Giuseppe Garibaldi"
+        max_results: 50        // 1..200 (default: 50)
     });
     console.log(streets[0]); // Certified data from ANNCSU
 }
 ```
+
+CommonJS (`require('@pallari/italian-address-client')`) is also supported out of the box.
 
 ---
 
@@ -79,8 +84,8 @@ async function validateAddress() {
 ### `attachAutocomplete` Options
 | Option | Type | Description |
 | --- | --- | --- |
-| `fields` | `Object` | Map of DOM elements (`municipality`, `street`, `region`, `province`, `street_type`). |
-| `outputs` | `Object` | Map of DOM elements to automatically fill with IDs (`istat_code`, `street_id`). |
+| `fields` | `Object` | Map of DOM elements (`municipality`, `street`, `region`, `province`, `street_type`, `address`, `variant`). |
+| `outputs` | `Object` | Map of DOM elements to automatically fill with IDs (`region_code`, `province_code`, `istat_code`, `street_id`, `address_id`, `variant_id`). |
 | `onMunicipalityChange` | `Function` | Callback fired when a municipality is selected. |
 | `onStreetChange` | `Function` | Callback fired when a street is selected. |
 | `onDugChange` | `Function` | Callback fired when a street type (DUG) is selected via `<select>`. |
@@ -89,10 +94,15 @@ async function validateAddress() {
 ### `searchStreets` Options
 | Option | Type | Description |
 | --- | --- | --- |
-| `istat_code` | `string` | Filter results by municipality ISTAT code. |
-| `smart` | `boolean` | (Default: `true`) Enables automatic DUG/Name splitting. |
-| `dug_id` | `number` | Filter by a specific DUG ID (e.g., 12 for "Vicolo"). |
-| `strict` | `boolean` | (Default: `false`) If true, only returns exact matches for the detected DUG. |
+| `municipality` | `string` | Municipality ISTAT code (`'015146'`), cadastral code (`'F205'`) or name (`'Milano'`). Alias: `istat_code`. |
+| `province` | `string` | Province initials (`'MI'`), code (`'015'`) or name (`'Milano'`). Alias: `province_code`. |
+| `region` | `string` | Region code (`'03'`) or name (`'Lombardia'`). Alias: `region_code`. |
+| `smart` | `boolean` | (Default: `true`) Enables automatic DUG/Name splitting and accent-insensitive search. |
+| `dug_id` | `number` | Filter by a specific DUG ID (from `getDugs()`). |
+| `strict_mode` | `boolean` | (Default: `false`) Only returns matches with the detected/provided DUG. Alias: `strict`. |
+| `any_word_order` | `boolean` | (Default: `false`) Matches words in any order (`"garibaldi giuseppe"` → `"Giuseppe Garibaldi"`). |
+| `max_results` | `number` | (Default: `50`, max `200`) Maximum number of results. Alias: `limit`. |
+| `signal` | `AbortSignal` | Optional `AbortController.signal` to cancel in-flight requests. |
 
 ### Advanced: Geographical Filters (Region & Province)
 You can use standard `<select>` menus for higher-level filters. The client handles the cascading logic:

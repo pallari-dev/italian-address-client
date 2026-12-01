@@ -10,15 +10,60 @@
 
     /**
      * @pallari/italian-address-client
-     * Professional isomorphic library for certified Italian address lookup via 
+     * Professional isomorphic library for certified Italian address lookup via
      * the independent DataWS API (based on official ANNCSU data).
      */
     class ItalianAddressClient {
         constructor(options = {}) {
-            this.baseUrl = options.baseUrl || 'https://anncsu-api.dataws.it/v1';
-            this.debounceMs = options.debounceMs || 300;
-            this.state = { region: null, province: null, municipality: null, street: null, dug_id: null, address: null, variant: null };
+            this.baseUrl = (options.baseUrl || 'https://anncsu-api.dataws.it/v1').replace(/\/+$/, '');
+            this.debounceMs = options.debounceMs ?? 300;
+            this.apiKey = options.apiKey || null;
+            this.headers = options.headers || {};
+            this._fetchImpl = options.fetch || null;
+            this.state = {
+                region: null,
+                province: null,
+                municipality: null,
+                street: null,
+                dug_id: null,
+                address: null,
+                variant: null
+            };
             this._callbacks = {};
+        }
+
+        /**
+         * Resolve fetch implementation (custom or global fetch)
+         */
+        _getFetch() {
+            if (this._fetchImpl) return this._fetchImpl;
+            if (typeof fetch !== 'undefined') return fetch.bind(globalThis);
+            throw new Error('ItalianAddressClient requires fetch (Browser or Node.js 18+).');
+        }
+
+        /**
+         * Build request headers including optional Authorization Bearer token
+         */
+        _buildHeaders(extra = {}) {
+            const headers = { ...this.headers, ...extra };
+            if (this.apiKey && !headers.Authorization && !headers.authorization) {
+                headers.Authorization = this.apiKey.startsWith('Bearer ')
+                    ? this.apiKey
+                    : `Bearer ${this.apiKey}`;
+            }
+            return headers;
+        }
+
+        /**
+         * Safe HTML escaping for vanilla DOM autocomplete labels
+         */
+        _escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         }
 
         /**
@@ -47,36 +92,58 @@
         }
 
         /**
-         * Generic API fetch helper - Compatible with Browser fetch and Node.js 18+
+         * Generic API fetch helper - supports absolute URLs and relative proxy paths (e.g. /api/_anncsu).
+         * Query parameters are sorted alphabetically to maximize CDN / Cloudflare cache hit ratio.
          */
-        async _fetch(endpoint, params = {}) {
-            const url = new URL(`${this.baseUrl}/${endpoint}`);
-            Object.entries(params).forEach(([k, v]) => {
-                if (v !== undefined && v !== null) url.searchParams.append(k, v);
+        async _fetch(endpoint, params = {}, fetchOptions = {}) {
+            const searchParams = new URLSearchParams();
+            Object.keys(params).sort().forEach((k) => {
+                const v = params[k];
+                if (v !== undefined && v !== null) searchParams.append(k, String(v));
             });
+            const qs = searchParams.toString();
+            const url = qs ? `${this.baseUrl}/${endpoint}?${qs}` : `${this.baseUrl}/${endpoint}`;
+
             try {
-                const res = await fetch(url);
+                const fetchFn = this._getFetch();
+                const reqInit = { headers: this._buildHeaders(fetchOptions.headers) };
+                if (fetchOptions.signal) reqInit.signal = fetchOptions.signal;
+
+                const res = await fetchFn(url, reqInit);
                 if (!res.ok) throw new Error(`API Error: ${res.status}`);
                 return await res.json();
             } catch (e) {
+                if (e && e.name === 'AbortError') return [];
                 console.error(`ItalianAddressClient Error (${endpoint}):`, e);
                 return [];
             }
         }
 
         /**
-         * Generic RPC helper for PostgREST function calls
+         * Generic RPC helper for PostgREST function calls.
+         * Uses GET by default for read-only STABLE functions so Cloudflare / CDN edge caches responses.
+         * Pass `{ method: 'POST' }` explicitly for non-idempotent / large-payload RPC calls.
          */
-        async _rpc(functionName, params = {}) {
+        async _rpc(functionName, params = {}, fetchOptions = {}) {
+            const method = (fetchOptions.method || 'GET').toUpperCase();
+            if (method === 'GET') {
+                return this._fetch(`rpc/${functionName}`, params, fetchOptions);
+            }
+
             try {
-                const res = await fetch(`${this.baseUrl}/rpc/${functionName}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                const fetchFn = this._getFetch();
+                const reqInit = {
+                    method,
+                    headers: this._buildHeaders({ 'Content-Type': 'application/json', ...fetchOptions.headers }),
                     body: JSON.stringify(params)
-                });
+                };
+                if (fetchOptions.signal) reqInit.signal = fetchOptions.signal;
+
+                const res = await fetchFn(`${this.baseUrl}/rpc/${functionName}`, reqInit);
                 if (!res.ok) throw new Error(`RPC Error: ${res.status}`);
                 return await res.json();
             } catch (e) {
+                if (e && e.name === 'AbortError') return [];
                 console.error(`ItalianAddressClient RPC Error (${functionName}):`, e);
                 return [];
             }
@@ -84,58 +151,104 @@
 
         // --- Data Methods (Server & Browser) ---
 
-        async getRegions() { return this._fetch('regions', { order: 'name.asc' }); }
-        
-        async getProvinces(regionCode = null) {
-            const params = { order: 'name.asc' };
-            if (regionCode) params.region_code = `eq.${regionCode}`;
-            return this._fetch('provinces', params);
+        async getRegions(options = {}) {
+            return this._fetch('regions', { order: 'name.asc' }, { signal: options.signal });
         }
 
-        async getDugs() { return this._fetch('dugs', { order: 'nome.asc' }); }
+        async getProvinces(regionCode = null, options = {}) {
+            const params = { order: 'name.asc' };
+            if (regionCode) params.region_code = `eq.${regionCode}`;
+            return this._fetch('provinces', params, { signal: options.signal });
+        }
+
+        async getDugs(options = {}) {
+            return this._fetch('dugs', { order: 'nome.asc' }, { signal: options.signal });
+        }
 
         async searchMunicipalities(query, options = {}) {
             const params = { name: `ilike.*${query}*`, limit: options.limit || 50, order: 'name.asc' };
-            if (options.province_code) params.province_code = `eq.${options.province_code}`;
-            return this._fetch('municipalities', params);
+            const provinceCode = options.province_code || options.province;
+            const regionCode = options.region_code || options.region;
+            if (provinceCode) params.province_code = `eq.${provinceCode}`;
+            if (regionCode) params.region_code = `eq.${regionCode}`;
+            return this._fetch('municipalities', params, { signal: options.signal });
         }
 
         async searchStreets(query, options = {}) {
-            // Use Smart Search if requested (default) or if a DUG filter is present
-            if (options.smart !== false || options.dug_id || options.strict) {
-                const rpcParams = { search_text: query };
-                if (options.istat_code) rpcParams.istat_filter = options.istat_code;
-                if (options.dug_id) rpcParams.dug_id_filter = options.dug_id;
-                if (options.strict) rpcParams.strict_mode = true;
+            const strictMode = options.strict_mode ?? options.strict;
+            const normalizedQuery = String(query ?? '').trim().toLowerCase();
+            // Use Smart Search if requested (default) or if smart-only options are present
+            if (options.smart !== false || options.dug_id || strictMode || options.any_word_order) {
+                const rpcParams = { search_text: normalizedQuery };
+                const municipality = options.municipality || options.istat_code;
+                const province = options.province || options.province_code;
+                const region = options.region || options.region_code;
+                const maxResults = options.max_results ?? options.limit;
 
-                return this._rpc('search_streets_smart', rpcParams);
+                if (municipality) rpcParams.municipality = String(municipality).trim();
+                if (province) rpcParams.province = String(province).trim();
+                if (region) rpcParams.region = String(region).trim();
+                if (options.dug_id != null) rpcParams.dug_id = options.dug_id;
+                if (strictMode) rpcParams.strict_mode = true;
+                if (options.any_word_order) rpcParams.any_word_order = true;
+                if (maxResults != null) rpcParams.max_results = maxResults;
+
+                return this._rpc('search_streets_smart', rpcParams, { signal: options.signal });
             }
 
             // Legacy/Standard search
-            const params = { name: `ilike.*${query}*`, limit: options.limit || 100 };
-            let endpoint = options.istat_code ? 'streets' : 'streets_full';
-            if (options.istat_code) {
-                params.istat_code = `eq.${options.istat_code}`;
+            const istatCode = options.municipality || options.istat_code;
+            const params = { name: `ilike.*${query}*`, limit: options.max_results ?? options.limit ?? 100 };
+            const endpoint = istatCode ? 'streets' : 'streets_full';
+            if (istatCode) {
+                params.istat_code = `eq.${istatCode}`;
                 params.order = 'name.asc';
             } else {
                 params.order = 'municipality.asc,name.asc';
             }
-            return this._fetch(endpoint, params);
+            return this._fetch(endpoint, params, { signal: options.signal });
         }
 
-        async getAddressDetails(id) {
-            const data = await this._fetch('address_details', { id: `eq.${id}` });
+        async searchAddresses(streetId, query = '', options = {}) {
+            if (!streetId) return [];
+            const endpoint = options.unified ? 'access_points' : 'addresses';
+            const params = {
+                street_id: `eq.${streetId}`,
+                limit: options.max_results ?? options.limit ?? 50,
+                order: 'number.asc'
+            };
+            if (query) {
+                const queryKey = options.unified ? 'label' : 'full_number';
+                params[queryKey] = `ilike.*${query}*`;
+            }
+            return this._fetch(endpoint, params, { signal: options.signal });
+        }
+
+        async getAddressDetails(id, options = {}) {
+            const data = await this._fetch('address_details', { id: `eq.${id}` }, { signal: options.signal });
             return data.length > 0 ? data[0] : null;
         }
 
-        async getAccessPoints(streetId, number, extension = null) {
+        async getAccessPoints(streetId, number, extension = null, options = {}) {
             const params = {
                 street_id: `eq.${streetId}`,
                 number: `eq.${number}`,
                 order: 'label.asc'
             };
             if (extension) params.extension = `eq.${extension}`;
-            return this._fetch('access_points', params);
+            return this._fetch('access_points', params, { signal: options.signal });
+        }
+
+        async findNearestAddresses(lat, lon, options = {}) {
+            const rpcParams = { lat, lon };
+            if (options.max_distance_meters != null) rpcParams.max_distance_meters = options.max_distance_meters;
+            if (options.max_results != null) rpcParams.max_results = options.max_results;
+            return this._rpc('search_nearby_addresses', rpcParams, { signal: options.signal });
+        }
+
+        async findMunicipalityByCoords(lat, lon, options = {}) {
+            const data = await this._rpc('find_municipality_by_coords', { lat, lon }, { signal: options.signal });
+            return data.length > 0 ? data[0] : null;
         }
 
         // --- UI Methods (Browser Only) ---
@@ -145,7 +258,7 @@
                 throw new Error('attachAutocomplete() requires a browser environment with DOM access.');
             }
             const { fields, outputs, options = {} } = config;
-            
+
             // Register callbacks
             this._callbacks = {
                 onRegionChange: config.onRegionChange,
@@ -157,7 +270,7 @@
                 onVariantChange: config.onVariantChange,
                 onStateChange: config.onStateChange
             };
-            
+
             // Handle Clear Buttons (Optional UI helper)
             if (config.clearButtons) {
                 Object.entries(config.clearButtons).forEach(([key, btn]) => {
@@ -191,27 +304,34 @@
             if (fields.street_type && fields.street_type.tagName === 'SELECT') {
                 this._refreshSelect(fields.street_type, () => this.getDugs());
                 fields.street_type.addEventListener('change', (e) => {
-                    const val = e.target.value ? parseInt(e.target.value) : null;
+                    const val = e.target.value ? parseInt(e.target.value, 10) : null;
                     this._setState('dug_id', val);
                 });
             }
 
-            if (fields.municipality) this._bindElement(fields.municipality, (v) => this.searchMunicipalities(v, { province_code: this.state.province?.code }), (item) => {
+            if (fields.municipality) this._bindElement(fields.municipality, (v) => this.searchMunicipalities(v, {
+                province_code: this.state.province?.code,
+                region_code: this.state.region?.code
+            }), (item) => {
                 this._setState('municipality', item);
                 if (outputs?.istat_code) outputs.istat_code.value = item ? item.istat_code : '';
                 this._resetDownstream('municipality', config);
             }, options);
 
-            if (fields.street) this._bindElement(fields.street, (v) => this.searchStreets(v, { 
-                istat_code: this.state.municipality?.istat_code,
+            if (fields.street) this._bindElement(fields.street, (v) => this.searchStreets(v, {
+                municipality: this.state.municipality?.istat_code,
+                province: this.state.province?.code,
+                region: this.state.region?.code,
                 dug_id: this.state.dug_id,
                 smart: options.smart !== false,
-                strict: options.strict || false
+                strict_mode: options.strict_mode ?? options.strict ?? false,
+                any_word_order: options.any_word_order || false,
+                max_results: options.max_results ?? options.limit
             }), (item) => {
                 this._setState('street', item);
                 if (outputs?.street_id) outputs.street_id.value = item ? item.id : '';
                 this._resetDownstream('street', config);
-                
+
                 if (item && !this.state.municipality && fields.municipality) {
                     this._setState('municipality', { istat_code: item.istat_code, name: item.display_municipality });
                     this._setElementValue(fields.municipality, item.display_municipality);
@@ -219,7 +339,7 @@
                 if (item && !this.state.dug_id && fields.street_type && fields.street_type.tagName === 'SELECT') {
                     this._setElementValue(fields.street_type, item.street_type);
                     const selectedDug = Array.from(fields.street_type.options).find(o => o.textContent === item.street_type);
-                    if (selectedDug) this._setState('dug_id', parseInt(selectedDug.value));
+                    if (selectedDug) this._setState('dug_id', parseInt(selectedDug.value, 10));
                 }
             }, options);
 
@@ -260,17 +380,7 @@
 
         async _searchAddresses(query, options) {
             if (!this.state.street) return [];
-            const endpoint = options.unified ? 'access_points' : 'addresses';
-            const params = {
-                street_id: `eq.${this.state.street.id}`,
-                limit: options.limit || 50,
-                order: 'number.asc'
-            };
-            if (query) {
-                const queryKey = options.unified ? 'label' : 'full_number';
-                params[queryKey] = `ilike.*${query}*`;
-            }
-            return this._fetch(endpoint, params);
+            return this.searchAddresses(this.state.street.id, query, options);
         }
 
         _bindElement(el, sourceFn, onSelect, options = {}) {
@@ -300,10 +410,10 @@
         }
 
         _setupAutocomplete(el, sourceFn, onSelect, options = {}) {
-            let suggEl = document.createElement('div');
+            const suggEl = document.createElement('div');
             suggEl.className = 'anncsu-suggestions-list';
             document.body.appendChild(suggEl);
-            
+
             let currentRequestId = 0;
             let lastDisplayedRequestId = 0;
 
@@ -316,14 +426,14 @@
                 const val = e.target.value;
                 const requestId = ++currentRequestId;
 
-                if (val.length < 1) { 
+                if (val.length < 1) {
                     lastDisplayedRequestId = requestId;
-                    suggEl.style.display = 'none'; 
+                    suggEl.style.display = 'none';
                     onSelect(null);
-                    return; 
+                    return;
                 }
                 const data = await sourceFn(val);
-                
+
                 // Only display if this result is newer than what's currently shown
                 if (requestId <= lastDisplayedRequestId) return;
                 lastDisplayedRequestId = requestId;
@@ -334,33 +444,38 @@
                     suggEl.style.display = 'block';
                     data.forEach(item => {
                         const div = document.createElement('div');
-                        div.style.padding = '8px'; div.style.cursor = 'pointer'; div.style.borderBottom = '1px solid #eee';
-                        const label = item.full_number || item.label || item.name || item.display_name;
-                        
+                        div.style.padding = '8px';
+                        div.style.cursor = 'pointer';
+                        div.style.borderBottom = '1px solid #eee';
+                        const rawLabel = item.full_number || item.label || item.display_name || item.name || '';
+                        const label = this._escapeHtml(rawLabel);
+                        const streetType = this._escapeHtml(item.display_street_type || '');
+                        const province = this._escapeHtml(item.province || '');
+                        const municipality = this._escapeHtml(item.display_municipality || '');
+                        const region = this._escapeHtml(item.region || '');
+
                         let html = `<div><strong>${label}</strong></div>`;
-                        
+
                         if (options.compactSuggestions) {
-                            // Compact inline format: Name (PR)
-                            if (item.display_street_type) {
-                                html = `<div>${item.display_street_type} <strong>${label}</strong>${item.province ? ` <small style="color:#64748b">(${item.province})</small>` : ''}</div>`;
-                            } else if (item.province) {
-                                html = `<div><strong>${label}</strong> <small style="color:#64748b">(${item.province})</small></div>`;
+                            if (streetType) {
+                                html = `<div>${streetType} <strong>${label}</strong>${province ? ` <small style="color:#64748b">(${province})</small>` : ''}</div>`;
+                            } else if (province) {
+                                html = `<div><strong>${label}</strong> <small style="color:#64748b">(${province})</small></div>`;
                             }
                         } else {
-                            // Default subtitle format (2 lines)
-                            if (item.display_street_type) {
-                                html = `<div>${item.display_street_type} <strong>${label}</strong></div>`;
-                                const sub = item.province || item.display_municipality || '';
+                            if (streetType) {
+                                html = `<div>${streetType} <strong>${label}</strong></div>`;
+                                const sub = [municipality, province ? `(${province})` : ''].filter(Boolean).join(' ');
                                 if (sub) html += `<small style="color:#64748b">${sub}</small>`;
-                            } else if (item.province || item.region) {
-                                const sub = [item.province, item.region ? `(${item.region})` : ''].filter(Boolean).join(' ');
+                            } else if (province || region) {
+                                const sub = [province, region ? `(${region})` : ''].filter(Boolean).join(' ');
                                 html = `<div><strong>${label}</strong></div><small style="color:#64748b">${sub}</small>`;
                             }
                         }
 
                         div.innerHTML = html;
                         div.onclick = () => {
-                            el.value = label;
+                            el.value = rawLabel;
                             suggEl.style.display = 'none';
                             onSelect(item);
                         };
@@ -371,25 +486,17 @@
             document.addEventListener('click', (e) => { if (e.target !== el) suggEl.style.display = 'none'; });
         }
 
-        _setState(key, value) {
-            this.state[key] = value;
-            const callbackKey = 'on' + key.charAt(0).toUpperCase() + key.slice(1) + 'Change';
-            if (this._callbacks[callbackKey]) this._callbacks[callbackKey](value);
-            if (this._callbacks.onStateChange) this._callbacks.onStateChange(this.state);
-        }
-
         _resetDownstream(level, config) {
             const levels = ['region', 'province', 'municipality', 'street', 'address', 'variant'];
             const idx = levels.indexOf(level);
-            
+
             for (let i = idx + 1; i < levels.length; i++) {
                 const l = levels[i];
                 this._setState(l, null);
-                
+
                 const field = config.fields[l];
                 if (field) {
                     if (field.tagName === 'SELECT') {
-                        // If it's the immediate next level, enable and refresh it
                         if (i === idx + 1) {
                             field.disabled = false;
                             this._refreshSelect(field, () => this._getDownstreamSource(l));
@@ -414,7 +521,7 @@
 
         _setElementValue(el, val) {
             if (el.tagName === 'SELECT') {
-                for (let opt of el.options) if (opt.textContent === val || opt.value == val) { el.value = opt.value; break; }
+                for (const opt of el.options) if (opt.textContent === val || opt.value == val) { el.value = opt.value; break; }
             } else el.value = val;
         }
     }
