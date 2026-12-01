@@ -318,30 +318,34 @@
                 this._resetDownstream('municipality', config);
             }, options);
 
-            if (fields.street) this._bindElement(fields.street, (v) => this.searchStreets(v, {
-                municipality: this.state.municipality?.istat_code,
-                province: this.state.province?.code,
-                region: this.state.region?.code,
-                dug_id: this.state.dug_id,
-                smart: options.smart !== false,
-                strict_mode: options.strict_mode ?? options.strict ?? false,
-                any_word_order: options.any_word_order || false,
-                max_results: options.max_results ?? options.limit
-            }), (item) => {
-                this._setState('street', item);
-                if (outputs?.street_id) outputs.street_id.value = item ? item.id : '';
-                this._resetDownstream('street', config);
+            if (fields.street) {
+                const streetDisplayLimit = Math.min(Math.max(Number(options.max_results ?? options.limit ?? 50), 1), 200);
+                const streetRequestLimit = streetDisplayLimit < 200 ? streetDisplayLimit + 1 : 200;
+                this._bindElement(fields.street, (v) => this.searchStreets(v, {
+                    municipality: this.state.municipality?.istat_code,
+                    province: this.state.province?.code,
+                    region: this.state.region?.code,
+                    dug_id: this.state.dug_id,
+                    smart: options.smart !== false,
+                    strict_mode: options.strict_mode ?? options.strict ?? false,
+                    any_word_order: options.any_word_order || false,
+                    max_results: streetRequestLimit
+                }), (item) => {
+                    this._setState('street', item);
+                    if (outputs?.street_id) outputs.street_id.value = item ? item.id : '';
+                    this._resetDownstream('street', config);
 
-                if (item && !this.state.municipality && fields.municipality) {
-                    this._setState('municipality', { istat_code: item.istat_code, name: item.display_municipality });
-                    this._setElementValue(fields.municipality, item.display_municipality);
-                }
-                if (item && !this.state.dug_id && fields.street_type && fields.street_type.tagName === 'SELECT') {
-                    this._setElementValue(fields.street_type, item.street_type);
-                    const selectedDug = Array.from(fields.street_type.options).find(o => o.textContent === item.street_type);
-                    if (selectedDug) this._setState('dug_id', parseInt(selectedDug.value, 10));
-                }
-            }, options);
+                    if (item && !this.state.municipality && fields.municipality) {
+                        this._setState('municipality', { istat_code: item.istat_code, name: item.display_municipality });
+                        this._setElementValue(fields.municipality, item.display_municipality);
+                    }
+                    if (item && !this.state.dug_id && fields.street_type && fields.street_type.tagName === 'SELECT') {
+                        this._setElementValue(fields.street_type, item.street_type);
+                        const selectedDug = Array.from(fields.street_type.options).find(o => o.textContent === item.street_type);
+                        if (selectedDug) this._setState('dug_id', parseInt(selectedDug.value, 10));
+                    }
+                }, { ...options, _displayLimit: streetDisplayLimit });
+            }
 
             if (fields.address) {
                 if (fields.address.tagName === 'SELECT') {
@@ -419,7 +423,7 @@
 
             const position = () => {
                 const r = el.getBoundingClientRect();
-                suggEl.style.cssText = `display:none; position:absolute; z-index:9999; background:white; border:1px solid #ccc; width:${r.width}px; left:${r.left + window.scrollX}px; top:${r.bottom + window.scrollY}px; max-height:200px; overflow-y:auto; box-shadow:0 4px 6px rgba(0,0,0,0.1);`;
+                suggEl.style.cssText = `display:none; position:absolute; z-index:9999; background:white; border:1px solid #ccc; width:${r.width}px; left:${r.left + window.scrollX}px; top:${r.bottom + window.scrollY}px; max-height:280px; overflow-y:auto; box-shadow:0 4px 6px rgba(0,0,0,0.1);`;
             };
 
             el.addEventListener('input', this.debounce(async (e) => {
@@ -440,9 +444,17 @@
 
                 suggEl.innerHTML = '';
                 if (data.length > 0) {
+                    const displayLimit = options._displayLimit;
+                    const hasMore = Boolean(displayLimit && (
+                        data.length > displayLimit || (displayLimit >= 200 && data.length >= 200)
+                    ));
+                    const visibleData = (displayLimit && data.length > displayLimit)
+                        ? data.slice(0, displayLimit)
+                        : data;
+
                     position();
                     suggEl.style.display = 'block';
-                    data.forEach(item => {
+                    visibleData.forEach(item => {
                         const div = document.createElement('div');
                         div.style.padding = '8px';
                         div.style.cursor = 'pointer';
@@ -481,6 +493,18 @@
                         };
                         suggEl.appendChild(div);
                     });
+
+                    if (hasMore) {
+                        const hint = document.createElement('div');
+                        hint.className = 'anncsu-more-hint';
+                        hint.style.cssText = 'padding:8px 10px; font-size:0.78rem; color:#475569; background:#f8fafc; border-top:1px solid #e2e8f0; text-align:center; cursor:default;';
+                        const customText = typeof options.moreResultsText === 'function'
+                            ? options.moreResultsText(displayLimit)
+                            : options.moreResultsText;
+                        hint.textContent = customText || `Mostrati i primi ${displayLimit} risultati — ci sono altre corrispondenze, affina per Regione, Provincia o Comune.`;
+                        hint.addEventListener('click', (ev) => ev.stopPropagation());
+                        suggEl.appendChild(hint);
+                    }
                 }
             }));
             document.addEventListener('click', (e) => { if (e.target !== el) suggEl.style.display = 'none'; });

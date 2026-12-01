@@ -199,6 +199,7 @@ export interface AutocompleteConfig {
     limit?: number;
     unified?: boolean;
     compactSuggestions?: boolean;
+    moreResultsText?: string | ((limit: number) => string);
   };
   onRegionChange?: (region: Region | null) => void;
   onProvinceChange?: (province: Province | null) => void;
