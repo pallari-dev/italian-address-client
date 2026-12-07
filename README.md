@@ -26,7 +26,7 @@ Inaccurate address data costs money. Whether it's for e-commerce checkouts, ship
 ### Browser (CDN)
 Simply include the library in your project via jsDelivr:
 ```html
-<script src="https://cdn.jsdelivr.net/npm/@pallari/italian-address-client@1.2/italian-address-client.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/pallari-dev/italian-address-client@v1.3.2/italian-address-client.js"></script>
 ```
 
 ### Node.js (NPM)
@@ -60,8 +60,12 @@ client.attachAutocomplete({
 import { ItalianAddressClient } from '@pallari/italian-address-client';
 
 const client = new ItalianAddressClient({
-    // Optional: point to a local server proxy (e.g. '/api/_anncsu') or pass an apiKey
-    baseUrl: 'https://anncsu-api.dataws.it/v1'
+    // Optional: point to a local server proxy (e.g. '/api/_anncsu')
+    baseUrl: 'https://anncsu-api.dataws.it/v1',
+    // Optional: publishable/server API key (automatically sent via X-API-Key header)
+    apiKey: 'pk_your_api_key',
+    // Optional: handle HTTP 429 (rate limit) / 403 (key/domain) errors
+    onError: (err) => console.warn(err.status, err.hint || err.message)
 });
 
 async function validateAddress() {
@@ -72,6 +76,10 @@ async function validateAddress() {
         max_results: 50        // 1..200 (default: 50)
     });
     console.log(streets[0]); // Certified data from ANNCSU
+
+    // Optional: check regional dataset sync dates and GPS coverage
+    const status = await client.getDatasetStatus();
+    console.log(status[0]);
 }
 ```
 
