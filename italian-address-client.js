@@ -19,6 +19,7 @@
             this.debounceMs = options.debounceMs ?? 300;
             this.apiKey = options.apiKey || null;
             this.headers = options.headers || {};
+            this.onError = typeof options.onError === 'function' ? options.onError : null;
             this._fetchImpl = options.fetch || null;
             this.state = {
                 region: null,
@@ -42,16 +43,47 @@
         }
 
         /**
-         * Build request headers including optional Authorization Bearer token
+         * Build request headers including optional API Key (X-API-Key) or JWT (Authorization: Bearer).
+         * - Standard ANNCSU API keys (e.g. 'pk_...') use X-API-Key so PostgREST pre-request validates
+         *   them and Cloudflare edge caching remains active.
+         * - Values starting with 'Bearer ' or 3-part JWTs (header.payload.signature) use Authorization.
          */
         _buildHeaders(extra = {}) {
             const headers = { ...this.headers, ...extra };
-            if (this.apiKey && !headers.Authorization && !headers.authorization) {
-                headers.Authorization = this.apiKey.startsWith('Bearer ')
-                    ? this.apiKey
-                    : `Bearer ${this.apiKey}`;
+            if (this.apiKey) {
+                const key = String(this.apiKey).trim();
+                const isJwtOrBearer = key.startsWith('Bearer ') || /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key);
+                if (isJwtOrBearer) {
+                    if (!headers.Authorization && !headers.authorization) {
+                        headers.Authorization = key.startsWith('Bearer ') ? key : `Bearer ${key}`;
+                    }
+                } else if (!headers['X-API-Key'] && !headers['x-api-key']) {
+                    headers['X-API-Key'] = key;
+                }
             }
             return headers;
+        }
+
+        /**
+         * Build a structured Error object from a non-2xx PostgREST response
+         */
+        async _createHttpError(res, endpoint) {
+            let payload = null;
+            try {
+                if (typeof res.json === 'function') payload = await res.json();
+            } catch (_) {
+                // Ignore non-JSON error bodies
+            }
+            const msg = payload?.message ? `API Error ${res.status}: ${payload.message}` : `API Error: ${res.status}`;
+            const err = new Error(msg);
+            err.status = res.status;
+            err.endpoint = endpoint;
+            if (payload && typeof payload === 'object') {
+                err.code = payload.code ?? null;
+                err.details = payload.details ?? null;
+                err.hint = payload.hint ?? null;
+            }
+            return err;
         }
 
         /**
@@ -110,10 +142,11 @@
                 if (fetchOptions.signal) reqInit.signal = fetchOptions.signal;
 
                 const res = await fetchFn(url, reqInit);
-                if (!res.ok) throw new Error(`API Error: ${res.status}`);
+                if (!res.ok) throw await this._createHttpError(res, endpoint);
                 return await res.json();
             } catch (e) {
                 if (e && e.name === 'AbortError') return [];
+                if (this.onError) this.onError(e);
                 console.error(`ItalianAddressClient Error (${endpoint}):`, e);
                 return [];
             }
@@ -140,10 +173,11 @@
                 if (fetchOptions.signal) reqInit.signal = fetchOptions.signal;
 
                 const res = await fetchFn(`${this.baseUrl}/rpc/${functionName}`, reqInit);
-                if (!res.ok) throw new Error(`RPC Error: ${res.status}`);
+                if (!res.ok) throw await this._createHttpError(res, `rpc/${functionName}`);
                 return await res.json();
             } catch (e) {
                 if (e && e.name === 'AbortError') return [];
+                if (this.onError) this.onError(e);
                 console.error(`ItalianAddressClient RPC Error (${functionName}):`, e);
                 return [];
             }
@@ -249,6 +283,10 @@
         async findMunicipalityByCoords(lat, lon, options = {}) {
             const data = await this._rpc('find_municipality_by_coords', { lat, lon }, { signal: options.signal });
             return data.length > 0 ? data[0] : null;
+        }
+
+        async getDatasetStatus(options = {}) {
+            return this._fetch('dataset_status', { order: 'region.asc' }, { signal: options.signal });
         }
 
         // --- UI Methods (Browser Only) ---

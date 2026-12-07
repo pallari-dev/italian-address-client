@@ -1,5 +1,5 @@
 /**
- * @pallari/italian-address-client (v1.3.0)
+ * @pallari/italian-address-client (v1.3.2)
  * TypeScript definitions for the isomorphic Italian Address Client.
  */
 
@@ -94,6 +94,31 @@ export interface NearestAddress {
   longitude: number;
 }
 
+export type DatasetSyncStatus = 'ok' | 'partial' | 'error' | 'pending';
+
+export interface DatasetStatus {
+  region_code: string;
+  dataset_code: string;
+  region: string;
+  streets_file_date: string | null;
+  addresses_file_date: string | null;
+  last_imported_at: string | null;
+  last_checked_at: string | null;
+  status: DatasetSyncStatus;
+  streets_count: number;
+  addresses_count: number;
+  geolocated_addresses_count: number;
+  geo_coverage_pct: number;
+}
+
+export interface ApiError extends Error {
+  status?: number;
+  endpoint?: string;
+  code?: string | null;
+  details?: string | null;
+  hint?: string | null;
+}
+
 export interface RequestOptions {
   signal?: AbortSignal;
   headers?: Record<string, string>;
@@ -105,10 +130,12 @@ export interface ClientOptions {
   baseUrl?: string;
   /** Default debounce delay in ms (default: 300) */
   debounceMs?: number;
-  /** Optional API key / Bearer token */
+  /** Optional API key (sent as X-API-Key, e.g. 'pk_...') or JWT / 'Bearer ...' (sent as Authorization) */
   apiKey?: string | null;
   /** Optional default HTTP headers */
   headers?: Record<string, string>;
+  /** Optional error callback (e.g. to handle HTTP 429 rate limits or 403 key errors) */
+  onError?: ((error: ApiError) => void) | null;
   /** Custom fetch implementation (useful for SSR or unit tests) */
   fetch?: typeof fetch;
 }
@@ -217,6 +244,7 @@ export class ItalianAddressClient {
   debounceMs: number;
   apiKey: string | null;
   headers: Record<string, string>;
+  onError: ((error: ApiError) => void) | null;
   state: ClientState;
 
   debounce<T extends (...args: any[]) => any>(func: T, wait?: number): (...args: Parameters<T>) => void;
@@ -234,6 +262,7 @@ export class ItalianAddressClient {
   getAccessPoints(streetId: number | string, number: number | string, extension?: string | null, options?: RequestOptions): Promise<AccessPoint[]>;
   findNearestAddresses(lat: number, lon: number, options?: NearestSearchOptions): Promise<NearestAddress[]>;
   findMunicipalityByCoords(lat: number, lon: number, options?: RequestOptions): Promise<Municipality | null>;
+  getDatasetStatus(options?: RequestOptions): Promise<DatasetStatus[]>;
 
   // UI Methods (Browser Only)
   attachAutocomplete(config: AutocompleteConfig): void;
